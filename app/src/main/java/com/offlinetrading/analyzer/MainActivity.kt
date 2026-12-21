@@ -1,6 +1,7 @@
 
 package com.offlinetrading.analyzer
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -19,7 +20,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.text.font.FontWeight
@@ -27,19 +27,20 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
-private val BG = Color(0xFF090D18)
-private val CARD = Color(0xFF151E30)
-private val ACCENT = Color(0xFF7957F5)
-private val GREEN = Color(0xFF20D69A)
-private val RED = Color(0xFFFF526B)
-private val WHITE = Color(0xFFF3F5FC)
-private val MUTED = Color(0xFF929DB2)
+private val BG = androidx.compose.ui.graphics.Color(0xFF090D18)
+private val CARD = androidx.compose.ui.graphics.Color(0xFF151E30)
+private val ACCENT = androidx.compose.ui.graphics.Color(0xFF7957F5)
+private val GREEN = androidx.compose.ui.graphics.Color(0xFF20D69A)
+private val RED = androidx.compose.ui.graphics.Color(0xFFFF526B)
+private val WHITE = androidx.compose.ui.graphics.Color(0xFFF3F5FC)
+private val MUTED = androidx.compose.ui.graphics.Color(0xFF929DB2)
 
 data class Candle(
     val open: Double,
@@ -90,6 +91,7 @@ class MainActivity : ComponentActivity() {
 fun TradingAnalyzerScreen() {
 
     val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
 
     var market by remember { mutableStateOf("OTC") }
     var asset by remember { mutableStateOf("EUR/USD") }
@@ -98,10 +100,6 @@ fun TradingAnalyzerScreen() {
     var balance by remember { mutableStateOf("100") }
     var riskPercent by remember { mutableStateOf("1") }
     var payout by remember { mutableStateOf("92") }
-
-    var candleInput by remember {
-        mutableStateOf("")
-    }
 
     var result by remember {
         mutableStateOf<AnalysisResult?>(null)
@@ -112,7 +110,11 @@ fun TradingAnalyzerScreen() {
     }
 
     var screenshotBitmap by remember {
-        mutableStateOf<android.graphics.Bitmap?>(null)
+        mutableStateOf<Bitmap?>(null)
+    }
+
+    var screenshotCandles by remember {
+        mutableStateOf<List<Candle>>(emptyList())
     }
 
     var screenshotRatio by remember {
@@ -130,7 +132,6 @@ fun TradingAnalyzerScreen() {
 
     var page by remember { mutableStateOf("ANALYZER") }
     var error by remember { mutableStateOf("") }
-
     var analyzing by remember { mutableStateOf(false) }
 
     val assets = listOf(
@@ -148,33 +149,78 @@ fun TradingAnalyzerScreen() {
         "GOLD"
     )
 
+    // Surat saýlamak we şemleri awtomatik çykarmak.
     val picker = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
     ) { uri ->
 
         if (uri != null) {
+
             try {
-                context.contentResolver.openInputStream(uri)?.use {
-                    val bitmap = BitmapFactory.decodeStream(it)
-
-                    if (bitmap != null) {
-                        screenshotBitmap = bitmap
-                        screenshotInfo = "Surat ýüklendi: ${bitmap.width} × ${bitmap.height}"
-
-                        val visual = inspectScreenshot(bitmap)
-
-                        screenshotRatio =
-                            "Ýaşyl: ${visual.first}% | Gyzyl: ${visual.second}%"
+                val bitmap = context.contentResolver
+                    .openInputStream(uri)?.use {
+                        BitmapFactory.decodeStream(it)
                     }
+
+                if (bitmap != null) {
+
+                    screenshotBitmap = bitmap
+                    screenshotCandles = emptyList()
+                    screenshotRatio = ""
+                    screenshotInfo = "Surat analiz edilýär..."
+                    result = null
+                    error = ""
+                    analyzing = true
+
+                    scope.launch {
+                        try {
+                            val extracted = withContext(Dispatchers.Default) {
+                                CandleExtractor.extract(bitmap)
+                            }
+
+                            screenshotCandles = extracted.map {
+                                Candle(
+                                    open = it.open,
+                                    high = it.high,
+                                    low = it.low,
+                                    close = it.close
+                                )
+                            }
+
+                            screenshotInfo =
+                                "Surat: ${bitmap.width} × ${bitmap.height}"
+
+                            screenshotRatio =
+                                "Tapylan şemleriň sany: ${screenshotCandles.size}"
+
+                            if (screenshotCandles.size < 20) {
+                                error =
+                                    "Şemler ýeterlik tapylmady. " +
+                                    "Grafik böleginiň düşnükli suratyny saýlaň."
+                            }
+
+                        } catch (e: Exception) {
+
+                            screenshotInfo =
+                                "Suraty analiz etmek başartmady"
+
+                            error = e.message ?: "Näbelli ýalňyşlyk"
+                            screenshotCandles = emptyList()
+
+                        } finally {
+                            analyzing = false
+                        }
+                    }
+
+                } else {
+                    screenshotInfo = "Suraty açmak başartmady"
                 }
+
             } catch (e: Exception) {
                 screenshotInfo = "Suraty açmak başartmady"
+                error = e.message ?: "Surat ýalňyşlygy"
             }
         }
-    }
-
-    val parsedCandles = remember(candleInput) {
-        parseCandles(candleInput)
     }
 
     val currentResult = result
@@ -193,6 +239,7 @@ fun TradingAnalyzerScreen() {
 
         Column(modifier = Modifier.fillMaxSize()) {
 
+            // Ýokarky programma ady.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -224,6 +271,7 @@ fun TradingAnalyzerScreen() {
                 )
             }
 
+            // Sahypalaryň menýusy.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -260,6 +308,7 @@ fun TradingAnalyzerScreen() {
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
 
+                // ANALYZER SAHYPASY
                 if (page == "ANALYZER") {
 
                     item {
@@ -348,72 +397,40 @@ fun TradingAnalyzerScreen() {
                         }
                     }
 
+                    // Surat arkaly analiz.
                     item {
-                        Header("OHLC MARKET DATA")
+                        Header("AUTOMATIC CHART ANALYZER")
 
                         Text(
-                            "Her setirde bir şem maglumatyny giriziň:",
+                            "Pocket Option grafikiniň suratyny saýlaň. " +
+                            "Programma şemleri awtomatik tanamaga synanyşar.",
                             color = MUTED,
                             fontSize = 12.sp
                         )
-
-                        Text(
-                            "OPEN,HIGH,LOW,CLOSE",
-                            color = GREEN,
-                            fontSize = 11.sp
-                        )
-
-                        OutlinedTextField(
-                            value = candleInput,
-                            onValueChange = {
-                                candleInput = it
-                                result = null
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(180.dp),
-                            placeholder = {
-                                Text(
-                                    "1.1000,1.1020,1.0990,1.1010\n" +
-                                    "1.1010,1.1030,1.1000,1.1025\n" +
-                                    "..."
-                                )
-                            },
-                            textStyle = LocalTextStyle.current.copy(
-                                color = WHITE,
-                                fontSize = 12.sp
-                            )
-                        )
-
-                        Text(
-                            "Azyndan 20 sany dogry şem maglumatyny giriziň.",
-                            color = MUTED,
-                            fontSize = 10.sp
-                        )
-
-                        Text(
-                            "Tapylan şemler: ${parsedCandles.size}",
-                            color = GREEN
-                        )
-                    }
-
-                    item {
-                        Header("SCREENSHOT ANALYZER")
 
                         Button(
                             onClick = {
                                 picker.launch("image/*")
                             },
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !analyzing
                         ) {
                             Text("GRAFIK SURATYNY SAÝLA")
                         }
 
                         Text(
                             screenshotInfo,
-                            color = MUTED,
+                            color = WHITE,
                             fontSize = 12.sp
                         )
+
+                        if (screenshotRatio.isNotEmpty()) {
+                            Text(
+                                screenshotRatio,
+                                color = GREEN,
+                                fontSize = 13.sp
+                            )
+                        }
 
                         screenshotBitmap?.let {
                             Image(
@@ -425,37 +442,43 @@ fun TradingAnalyzerScreen() {
                             )
                         }
 
-                        if (screenshotRatio.isNotEmpty()) {
-                            Text(
-                                screenshotRatio,
-                                color = GREEN,
-                                fontSize = 12.sp
-                            )
-                            Text(
-                                "Bu diňe suratdaky reňkleriň statistikasy; " +
-                                "hakyky candle maglumatlarynyň ornuny tutmaýar.",
-                                color = MUTED,
-                                fontSize = 10.sp
+                        if (analyzing) {
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth(),
+                                color = ACCENT
                             )
                         }
+
+                        Text(
+                            "Grafik bölegini doly we düşnükli görnüşde " +
+                            "saýlaň. Menýulary we beýleki reňkli " +
+                            "elementleri surata goşmazlyk has gowy.",
+                            color = MUTED,
+                            fontSize = 10.sp
+                        )
                     }
 
+                    // Analiz düwmesi.
                     item {
                         Button(
                             onClick = {
 
                                 error = ""
 
-                                if (parsedCandles.size < 20) {
-                                    error = "Az maglumat! Iň azyndan 20 şem gerek."
+                                if (screenshotCandles.size < 20) {
+
+                                    error =
+                                        "Analiz üçin azyndan 20 şem tapylmaly."
+
                                     result = null
+
                                 } else {
 
                                     analyzing = true
 
                                     try {
                                         result = calculateAnalysis(
-                                            parsedCandles
+                                            screenshotCandles
                                         )
 
                                         val r = result!!
@@ -483,7 +506,10 @@ fun TradingAnalyzerScreen() {
                                             .apply()
 
                                     } catch (e: Exception) {
-                                        error = "Analiz ýalňyşlygy: ${e.message}"
+                                        error =
+                                            "Analiz ýalňyşlygy: ${e.message}"
+
+                                        result = null
                                     }
 
                                     analyzing = false
@@ -498,7 +524,11 @@ fun TradingAnalyzerScreen() {
                             )
                         ) {
                             Text(
-                                if (analyzing) "ANALIZ..." else "FULL AI ANALIZ ET",
+                                if (analyzing) {
+                                    "ANALIZ..."
+                                } else {
+                                    "GRAFIKDEN ANALIZ ET"
+                                },
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -506,11 +536,13 @@ fun TradingAnalyzerScreen() {
                         if (error.isNotEmpty()) {
                             Text(
                                 error,
-                                color = RED
+                                color = RED,
+                                fontSize = 12.sp
                             )
                         }
                     }
 
+                    // Analiz netijesi.
                     if (currentResult != null) {
 
                         item {
@@ -522,27 +554,51 @@ fun TradingAnalyzerScreen() {
                         item {
                             Header("TECHNICAL INDICATORS")
 
-                            Info("RSI 14", "%.2f".format(currentResult.rsi))
-                            Info("EMA 9", "%.5f".format(currentResult.ema9))
-                            Info("EMA 21", "%.5f".format(currentResult.ema21))
-                            Info("EMA 50", "%.5f".format(currentResult.ema50))
-                            Info("MACD", "%.5f".format(currentResult.macd))
+                            Info(
+                                "RSI 14",
+                                "%.2f".format(currentResult.rsi)
+                            )
+
+                            Info(
+                                "EMA 9",
+                                "%.5f".format(currentResult.ema9)
+                            )
+
+                            Info(
+                                "EMA 21",
+                                "%.5f".format(currentResult.ema21)
+                            )
+
+                            Info(
+                                "EMA 50",
+                                "%.5f".format(currentResult.ema50)
+                            )
+
+                            Info(
+                                "MACD",
+                                "%.5f".format(currentResult.macd)
+                            )
+
                             Info(
                                 "MACD Signal",
                                 "%.5f".format(currentResult.signalLine)
                             )
+
                             Info(
                                 "Bollinger Upper",
                                 "%.5f".format(currentResult.upperBand)
                             )
+
                             Info(
                                 "Bollinger Lower",
                                 "%.5f".format(currentResult.lowerBand)
                             )
+
                             Info(
                                 "Stochastic",
                                 "%.2f".format(currentResult.stochastic)
                             )
+
                             Info(
                                 "ATR",
                                 "%.5f".format(currentResult.atr)
@@ -577,13 +633,25 @@ fun TradingAnalyzerScreen() {
                         }
 
                         item {
-                            Header("PRICE CHART")
+                            Header("EXTRACTED CANDLE CHART")
 
-                            CandleChart(parsedCandles)
+                            CandleChart(screenshotCandles)
+                        }
+
+                        item {
+                            Text(
+                                "Üns beriň: Bu netije suratdan çykarylan " +
+                                "takmynan koordinatalara esaslanýar. " +
+                                "Hakyky bazar bahalary ýa-da " +
+                                "kepillendirilen signal däldir.",
+                                color = MUTED,
+                                fontSize = 11.sp
+                            )
                         }
                     }
                 }
 
+                // RISK SAHYPASY
                 if (page == "RISK") {
 
                     item {
@@ -592,17 +660,23 @@ fun TradingAnalyzerScreen() {
                         NumberField(
                             "BALANCE",
                             balance
-                        ) { balance = it }
+                        ) {
+                            balance = it
+                        }
 
                         NumberField(
                             "RISK %",
                             riskPercent
-                        ) { riskPercent = it }
+                        ) {
+                            riskPercent = it
+                        }
 
                         NumberField(
                             "PAYOUT %",
                             payout
-                        ) { payout = it }
+                        ) {
+                            payout = it
+                        }
 
                         Spacer(Modifier.height(12.dp))
 
@@ -631,6 +705,7 @@ fun TradingAnalyzerScreen() {
                     }
                 }
 
+                // HISTORY SAHYPASY
                 if (page == "HISTORY") {
 
                     item {
@@ -653,7 +728,12 @@ fun TradingAnalyzerScreen() {
 
                     } else {
 
-                        items(history.lines().filter { it.isNotBlank() }) {
+                        items(
+                            history.lines().filter {
+                                it.isNotBlank()
+                            }
+                        ) { entry ->
+
                             Card(
                                 colors = CardDefaults.cardColors(
                                     containerColor = CARD
@@ -661,7 +741,7 @@ fun TradingAnalyzerScreen() {
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    it,
+                                    entry,
                                     color = WHITE,
                                     modifier = Modifier.padding(12.dp),
                                     fontSize = 12.sp
@@ -711,8 +791,17 @@ fun Info(label: String, value: String) {
             .padding(vertical = 5.dp),
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Text(label, color = MUTED, fontSize = 12.sp)
-        Text(value, color = WHITE, fontSize = 12.sp)
+        Text(
+            label,
+            color = MUTED,
+            fontSize = 12.sp
+        )
+
+        Text(
+            value,
+            color = WHITE,
+            fontSize = 12.sp
+        )
     }
 }
 
@@ -731,7 +820,10 @@ fun SelectButton(
             containerColor = if (selected) ACCENT else CARD
         )
     ) {
-        Text(text, fontSize = 10.sp)
+        Text(
+            text,
+            fontSize = 10.sp
+        )
     }
 }
 
@@ -787,7 +879,9 @@ fun SignalCard(result: AnalysisResult) {
             )
 
             LinearProgressIndicator(
-                progress = { result.confidence / 100f },
+                progress = {
+                    result.confidence / 100f
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = 15.dp),
@@ -802,38 +896,7 @@ fun SignalCard(result: AnalysisResult) {
     }
 }
 
-fun parseCandles(input: String): List<Candle> {
-
-    return input.lines().mapNotNull { line ->
-
-        val values = line.trim()
-            .split(",", ";", "\t")
-            .mapNotNull {
-                it.trim().toDoubleOrNull()
-            }
-
-        if (values.size != 4) return@mapNotNull null
-
-        val candle = Candle(
-            values[0],
-            values[1],
-            values[2],
-            values[3]
-        )
-
-        if (
-            candle.high < max(candle.open, candle.close) ||
-            candle.low > min(candle.open, candle.close) ||
-            candle.high < candle.low ||
-            candle.low <= 0
-        ) {
-            null
-        } else {
-            candle
-        }
-    }
-}
-
+// EMA hasaplamasy.
 fun ema(values: List<Double>, period: Int): Double {
 
     if (values.isEmpty()) return 0.0
@@ -849,11 +912,14 @@ fun ema(values: List<Double>, period: Int): Double {
     return result
 }
 
+// RSI hasaplamasy.
 fun calculateRsi(values: List<Double>): Double {
 
     if (values.size < 15) return 50.0
 
-    val changes = values.zipWithNext { a, b -> b - a }
+    val changes = values.zipWithNext { a, b ->
+        b - a
+    }
 
     val gains = changes.takeLast(14).map {
         max(0.0, it)
@@ -873,9 +939,12 @@ fun calculateRsi(values: List<Double>): Double {
     return 100.0 - 100.0 / (1.0 + rs)
 }
 
+// Esasy tehniki analiz.
 fun calculateAnalysis(candles: List<Candle>): AnalysisResult {
 
-    require(candles.size >= 20)
+    require(candles.size >= 20) {
+        "Azyndan 20 şem gerek."
+    }
 
     val closes = candles.map { it.close }
 
@@ -896,7 +965,6 @@ fun calculateAnalysis(candles: List<Candle>): AnalysisResult {
     val macdSignal = ema(macdValues, 9)
 
     val recent = closes.takeLast(20)
-
     val average = recent.average()
 
     val deviation = sqrt(
@@ -914,8 +982,11 @@ fun calculateAnalysis(candles: List<Candle>): AnalysisResult {
     val lowest = lastCandles.minOf { it.low }
 
     val stochastic =
-        if (highest == lowest) 50.0
-        else ((price - lowest) / (highest - lowest)) * 100
+        if (highest == lowest) {
+            50.0
+        } else {
+            ((price - lowest) / (highest - lowest)) * 100
+        }
 
     val trueRanges = candles.zipWithNext { previous, current ->
 
@@ -997,7 +1068,7 @@ fun calculateAnalysis(candles: List<Candle>): AnalysisResult {
 
     val confidence = min(
         95,
-        (50 + abs(score) * 7)
+        50 + abs(score) * 7
     )
 
     val trend = when {
@@ -1008,67 +1079,26 @@ fun calculateAnalysis(candles: List<Candle>): AnalysisResult {
     }
 
     return AnalysisResult(
-        signal,
-        confidence,
-        trend,
-        rsi,
-        ema9,
-        ema21,
-        ema50,
-        macd,
-        macdSignal,
-        upper,
-        lower,
-        stochastic,
-        atr,
-        support,
-        resistance,
-        reasons
+        signal = signal,
+        confidence = confidence,
+        trend = trend,
+        rsi = rsi,
+        ema9 = ema9,
+        ema21 = ema21,
+        ema50 = ema50,
+        macd = macd,
+        signalLine = macdSignal,
+        upperBand = upper,
+        lowerBand = lower,
+        stochastic = stochastic,
+        atr = atr,
+        support = support,
+        resistance = resistance,
+        reasons = reasons
     )
 }
 
-fun inspectScreenshot(
-    bitmap: android.graphics.Bitmap
-): Pair<Int, Int> {
-
-    val width = bitmap.width
-    val height = bitmap.height
-
-    var green = 0
-    var red = 0
-    var total = 0
-
-    val step = max(1, min(width, height) / 300)
-
-    for (x in 0 until width step step) {
-        for (y in 0 until height step step) {
-
-            val pixel = bitmap.getPixel(x, y)
-
-            val r = android.graphics.Color.red(pixel)
-            val g = android.graphics.Color.green(pixel)
-            val b = android.graphics.Color.blue(pixel)
-
-            if (g > r * 1.2 && g > b * 1.1) {
-                green++
-            }
-
-            if (r > g * 1.2 && r > b * 1.1) {
-                red++
-            }
-
-            total++
-        }
-    }
-
-    if (total == 0) return Pair(0, 0)
-
-    return Pair(
-        green * 100 / total,
-        red * 100 / total
-    )
-}
-
+// Tapylan şemleri grafik görnüşinde görkezmek.
 @Composable
 fun CandleChart(candles: List<Candle>) {
 
@@ -1087,7 +1117,8 @@ fun CandleChart(candles: List<Candle>) {
         val highest = visible.maxOf { it.high }
         val lowest = visible.minOf { it.low }
 
-        val range = (highest - lowest).takeIf { it > 0 } ?: 1.0
+        val range = (highest - lowest)
+            .takeIf { it > 0 } ?: 1.0
 
         val candleWidth = size.width / visible.size
 
@@ -1107,11 +1138,12 @@ fun CandleChart(candles: List<Candle>) {
             val closeY = size.height *
                 (1 - (candle.close - lowest) / range).toFloat()
 
-            val color = if (candle.close >= candle.open) {
-                android.graphics.Color.rgb(32, 214, 154)
-            } else {
-                android.graphics.Color.rgb(255, 82, 107)
-            }
+            val candleColor =
+                if (candle.close >= candle.open) {
+                    android.graphics.Color.rgb(32, 214, 154)
+                } else {
+                    android.graphics.Color.rgb(255, 82, 107)
+                }
 
             drawContext.canvas.nativeCanvas.drawLine(
                 x,
@@ -1119,7 +1151,7 @@ fun CandleChart(candles: List<Candle>) {
                 x,
                 lowY,
                 android.graphics.Paint().apply {
-                    this.color = color
+                    color = candleColor
                     strokeWidth = 2f
                 }
             )
@@ -1132,7 +1164,7 @@ fun CandleChart(candles: List<Candle>) {
                     min(openY, closeY) + 2f
                 ),
                 android.graphics.Paint().apply {
-                    this.color = color
+                    color = candleColor
                 }
             )
         }
