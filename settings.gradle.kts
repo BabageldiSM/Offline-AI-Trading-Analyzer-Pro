@@ -1,5 +1,4 @@
-
-
+```kotlin
 pluginManagement {
     repositories {
         google()
@@ -22,3 +21,4 @@ dependencyResolutionManagement {
 rootProject.name = "OfflineTradingAnalyzerPro"
 
 include(":app")
+```
