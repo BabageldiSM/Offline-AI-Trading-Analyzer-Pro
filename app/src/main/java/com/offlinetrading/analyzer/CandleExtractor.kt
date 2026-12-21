@@ -2,8 +2,6 @@
 package com.offlinetrading.analyzer
 
 import android.graphics.Bitmap
-import android.graphics.Color
-import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 
@@ -18,18 +16,18 @@ data class ExtractedCandle(
 
 object CandleExtractor {
 
-    private data class Column(
-        val x: Int,
-        val bullishRows: MutableList<Int> = mutableListOf(),
-        val bearishRows: MutableList<Int> = mutableListOf()
+    private data class Component(
+        val color: Int,
+        val left: Int,
+        val right: Int,
+        val top: Int,
+        val bottom: Int,
+        val pixels: Int,
+        val rows: IntArray
     )
 
-    private data class CandleGroup(
-        val startX: Int,
-        val endX: Int,
-        val rows: List<Int>,
-        val bullish: Boolean
-    )
+    private const val MAX_IMAGE_SIZE = 1200
+    private const val MAX_CANDLES = 300
 
     fun extract(bitmap: Bitmap): List<ExtractedCandle> {
 
@@ -37,269 +35,263 @@ object CandleExtractor {
             return emptyList()
         }
 
-        val width = bitmap.width
-        val height = bitmap.height
-
-        val pixels = IntArray(width * height)
-
-        bitmap.getPixels(
-            pixels,
-            0,
-            width,
-            0,
-            0,
-            width,
-            height
+        // Uly suratlary kiçeldýäris.
+        val scale = min(
+            1.0,
+            MAX_IMAGE_SIZE.toDouble() /
+                max(bitmap.width, bitmap.height).toDouble()
         )
 
-        val columns = Array(width) { Column(it) }
+        val image = if (scale < 1.0) {
+            Bitmap.createScaledBitmap(
+                bitmap,
+                (bitmap.width * scale).toInt().coerceAtLeast(1),
+                (bitmap.height * scale).toInt().coerceAtLeast(1),
+                true
+            )
+        } else {
+            bitmap
+        }
 
-        // 1. Ýaşyl we gyzyl şem reňklerini tapmak.
-        for (y in 0 until height) {
-            for (x in 0 until width) {
+        try {
+            val width = image.width
+            val height = image.height
+            val total = width * height
 
-                val color = pixels[y * width + x]
+            val pixels = IntArray(total)
+            image.getPixels(
+                pixels,
+                0,
+                width,
+                0,
+                0,
+                width,
+                height
+            )
 
-                when {
-                    isBullish(color) ->
-                        columns[x].bullishRows.add(y)
+            val visited = BooleanArray(total)
+            val queue = IntArray(total)
 
-                    isBearish(color) ->
-                        columns[x].bearishRows.add(y)
+            val components = mutableListOf<Component>()
+
+            for (start in pixels.indices) {
+
+                if (visited[start]) continue
+
+                val color = candleColor(pixels[start])
+                if (color == 0) continue
+
+                var head = 0
+                var tail = 0
+
+                queue[tail++] = start
+                visited[start] = true
+
+                var left = width
+                var right = 0
+                var top = height
+                var bottom = 0
+                var pixelCount = 0
+
+                val rowCounts = IntArray(height)
+
+                while (head < tail) {
+
+                    val index = queue[head++]
+
+                    val x = index % width
+                    val y = index / width
+
+                    pixelCount++
+
+                    left = min(left, x)
+                    right = max(right, x)
+                    top = min(top, y)
+                    bottom = max(bottom, y)
+
+                    rowCounts[y]++
+
+                    // 8 ugur boýunça goňşy pikselleri barlaýarys.
+                    for (dy in -1..1) {
+                        for (dx in -1..1) {
+
+                            if (dx == 0 && dy == 0) continue
+
+                            val nx = x + dx
+                            val ny = y + dy
+
+                            if (
+                                nx !in 0 until width ||
+                                ny !in 0 until height
+                            ) continue
+
+                            val next = ny * width + nx
+
+                            if (visited[next]) continue
+
+                            if (candleColor(pixels[next]) == color) {
+                                visited[next] = true
+                                queue[tail++] = next
+                            }
+                        }
+                    }
                 }
-            }
-        }
 
-        // 2. Her reňkdäki aýratyn şem toparlaryny döretmek.
-        val groups = mutableListOf<CandleGroup>()
+                val componentWidth = right - left + 1
+                val componentHeight = bottom - top + 1
 
-        groups.addAll(
-            createGroups(
-                columns,
-                bullish = true,
-                width = width
-            )
-        )
+                // Örän kiçi we örän uly şekilleri taşlaýarys.
+                val minHeight = max(8, (height * 0.008).toInt())
+                val maxWidth = max(24, (width * 0.035).toInt())
+                val minPixels = max(8, (height * 0.004).toInt())
 
-        groups.addAll(
-            createGroups(
-                columns,
-                bullish = false,
-                width = width
-            )
-        )
+                if (componentHeight < minHeight) continue
+                if (componentWidth > maxWidth) continue
+                if (pixelCount < minPixels) continue
 
-        // Grafikdäki çepden saga tertip.
-        val sortedGroups = groups.sortedBy { it.startX }
+                // Suratdaky ähli paneli ýa-da çyzygy şem hasaplamaýarys.
+                if (componentHeight > height * 0.65) continue
 
-        val result = mutableListOf<ExtractedCandle>()
-
-        for (group in sortedGroups) {
-
-            val candle = buildCandle(group, height)
-                ?: continue
-
-            result.add(candle)
-        }
-
-        return result
-    }
-
-    private fun createGroups(
-        columns: Array<Column>,
-        bullish: Boolean,
-        width: Int
-    ): List<CandleGroup> {
-
-        val groups = mutableListOf<CandleGroup>()
-
-        val maxGap = max(2, width / 400)
-
-        var startX = -1
-        var lastX = -1
-
-        val currentRows = mutableListOf<Int>()
-
-        fun finishGroup() {
-
-            if (startX >= 0 && currentRows.isNotEmpty()) {
-
-                groups.add(
-                    CandleGroup(
-                        startX = startX,
-                        endX = lastX,
-                        rows = currentRows.toList(),
-                        bullish = bullish
+                components.add(
+                    Component(
+                        color = color,
+                        left = left,
+                        right = right,
+                        top = top,
+                        bottom = bottom,
+                        pixels = pixelCount,
+                        rows = rowCounts
                     )
                 )
             }
 
-            startX = -1
-            lastX = -1
-            currentRows.clear()
-        }
+            return components
+                .sortedBy { (it.left + it.right) / 2 }
+                .take(MAX_CANDLES)
+                .mapNotNull { component ->
+                    buildCandle(component, height)
+                }
 
-        for (column in columns) {
-
-            val rows = if (bullish) {
-                column.bullishRows
-            } else {
-                column.bearishRows
-            }
-
-            if (rows.isEmpty()) continue
-
-            if (startX < 0) {
-
-                startX = column.x
-                lastX = column.x
-                currentRows.addAll(rows)
-
-            } else if (column.x - lastX <= maxGap) {
-
-                lastX = column.x
-                currentRows.addAll(rows)
-
-            } else {
-
-                finishGroup()
-
-                startX = column.x
-                lastX = column.x
-                currentRows.addAll(rows)
+        } finally {
+            if (image !== bitmap) {
+                image.recycle()
             }
         }
+    }
 
-        finishGroup()
+    /**
+     * 1 = ýaşyl şem
+     * 2 = gyzyl şem
+     * 0 = beýleki reňkler
+     */
+    private fun candleColor(pixel: Int): Int {
 
-        return groups
+        val alpha = (pixel ushr 24) and 0xFF
+        if (alpha < 180) return 0
+
+        val red = (pixel shr 16) and 0xFF
+        val green = (pixel shr 8) and 0xFF
+        val blue = pixel and 0xFF
+
+        val isGreen =
+            green > 80 &&
+            green > red * 1.25 &&
+            green > blue * 1.10
+
+        if (isGreen) return 1
+
+        val isRed =
+            red > 100 &&
+            red > green * 1.25 &&
+            red > blue * 1.15
+
+        if (isRed) return 2
+
+        return 0
     }
 
     private fun buildCandle(
-        group: CandleGroup,
+        component: Component,
         imageHeight: Int
     ): ExtractedCandle? {
 
-        val rows = group.rows
+        val width = component.right - component.left + 1
+        val height = component.bottom - component.top + 1
 
-        if (rows.size < 5) return null
+        if (height <= 0 || width <= 0) return null
 
-        val topY = rows.minOrNull() ?: return null
-        val bottomY = rows.maxOrNull() ?: return null
+        val maxRowCount = (component.top..component.bottom)
+            .maxOfOrNull { component.rows[it] } ?: 0
 
-        val totalHeight = bottomY - topY
+        if (maxRowCount <= 0) return null
 
-        // Gaty kiçi reňkli bölekleri şem hasaplama.
-        if (totalHeight < 5) return null
-
-        val groupWidth = group.endX - group.startX + 1
-
-        if (groupWidth > imageHeight / 3) return null
-
-        // Her setirdäki reňkli piksel sany.
-        val rowCounts = rows.groupingBy { it }
-            .eachCount()
-
+        // Şemiň esasy göwresini tapmaga synanyşýarys.
         val bodyThreshold = max(
             2,
-            ceil(groupWidth * 0.40).toInt()
+            (maxRowCount * 0.45).toInt()
         )
 
-        val bodyRows = rowCounts
-            .filter { it.value >= bodyThreshold }
-            .keys
+        val bodyRows = (component.top..component.bottom)
+            .filter { component.rows[it] >= bodyThreshold }
 
         val bodyTop: Int
         val bodyBottom: Int
 
         if (bodyRows.isNotEmpty()) {
-
-            bodyTop = bodyRows.minOrNull() ?: topY
-            bodyBottom = bodyRows.maxOrNull() ?: bottomY
-
+            bodyTop = bodyRows.first()
+            bodyBottom = bodyRows.last()
         } else {
-
-            // Inçe şemler üçin ätiýaçlyk çaklama.
-            val span = bottomY - topY
-
-            bodyTop = topY + (span * 0.20).toInt()
-            bodyBottom = bottomY - (span * 0.20).toInt()
+            // Göwre anyk görünmese, takmynan baha berýäris.
+            bodyTop = component.top + (height * 0.2).toInt()
+            bodyBottom = component.bottom - (height * 0.2).toInt()
         }
 
-        if (bodyBottom - bodyTop < 2) return null
+        val bullish = component.color == 1
 
-        val high = imageHeight - topY.toDouble()
-        val low = imageHeight - bottomY.toDouble()
+        // Bular hakyky bazar bahasy däl,
+        // suratdaky dik koordinatalardyr.
+        val high = (imageHeight - component.top).toDouble()
+        val low = (imageHeight - component.bottom).toDouble()
+
+        val topValue = (imageHeight - bodyTop).toDouble()
+        val bottomValue = (imageHeight - bodyBottom).toDouble()
 
         val open: Double
         val close: Double
 
-        if (group.bullish) {
-
-            open = imageHeight - bodyBottom.toDouble()
-            close = imageHeight - bodyTop.toDouble()
-
+        if (bullish) {
+            open = bottomValue
+            close = topValue
         } else {
-
-            open = imageHeight - bodyTop.toDouble()
-            close = imageHeight - bodyBottom.toDouble()
+            open = topValue
+            close = bottomValue
         }
 
-        val normalizedHigh = max(
-            high,
-            max(open, close)
-        )
+        if (high <= low) return null
 
-        val normalizedLow = min(
-            low,
-            min(open, close)
-        )
+        // Bu diňe şekiliň tapylyş hiliniň çaklamasy.
+        // Signal üstünlik ähtimallygy däldir.
+        val density = component.pixels.toDouble() /
+            (width * height).coerceAtLeast(1)
 
-        val bodyHeight = bodyBottom - bodyTop
+        val widthQuality = min(1.0, width / 8.0)
+        val heightQuality = min(1.0, height / 30.0)
+        val densityQuality = min(1.0, density * 3.0)
 
-        // Bu diňe şekiliň hiline baha bermek üçin.
-        // Statistik signal takyklygy däldir.
-        val quality = (
-            0.45 +
-            min(0.25, groupWidth / 30.0) +
-            min(0.25, bodyHeight / 100.0)
+        val confidence = (
+            0.40 +
+            widthQuality * 0.15 +
+            heightQuality * 0.20 +
+            densityQuality * 0.20
         ).coerceIn(0.0, 0.95)
 
         return ExtractedCandle(
             open = open,
-            high = normalizedHigh,
-            low = normalizedLow,
+            high = high,
+            low = low,
             close = close,
-            bullish = group.bullish,
-            confidence = quality
+            bullish = bullish,
+            confidence = confidence
         )
-    }
-
-    private fun isBullish(color: Int): Boolean {
-
-        val alpha = Color.alpha(color)
-        val red = Color.red(color)
-        val green = Color.green(color)
-        val blue = Color.blue(color)
-
-        if (alpha < 180) return false
-
-        return green > 80 &&
-                green > red * 1.25 &&
-                green > blue * 1.10
-    }
-
-    private fun isBearish(color: Int): Boolean {
-
-        val alpha = Color.alpha(color)
-        val red = Color.red(color)
-        val green = Color.green(color)
-        val blue = Color.blue(color)
-
-        if (alpha < 180) return false
-
-        return red > 100 &&
-                red > green * 1.25 &&
-                red > blue * 1.15
     }
 }
